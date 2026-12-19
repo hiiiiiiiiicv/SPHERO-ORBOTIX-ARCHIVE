@@ -3,8 +3,8 @@
 Open-source tools for keeping old Sphero (Orbotix) apps and games alive with a
 **Sphero Mini**, and new browser apps for the Mini. Use them, fork them, build on them.
 
-Not affiliated with or endorsed by Sphero, Inc. "Sphero" and "Orbotix" are
-their trademarks. This repository holds only original code and documentation:
+Not affiliated with or endorsed by Sphero, Inc. "Sphero" is
+their trademark. This repository holds only original code and documentation:
 no Sphero apps, game data, artwork or sounds. Bring your own copy of an app to patch it.
 
 ## What's here
