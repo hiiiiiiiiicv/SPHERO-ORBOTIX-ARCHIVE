@@ -1,0 +1,319 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sphero Mini Battery</title>
+<style>
+  :root { --bg: #14161a; --card: #1e2127; --text: #eef0f3; --dim: #9aa1ab; --good: #3ccf6e; --mid: #f2c230; --low: #f2553c; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: var(--bg); color: var(--text);
+         font: 16px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  .card { width: min(420px, 92vw); background: var(--card); border-radius: 18px; padding: 28px 26px 22px; text-align: center; }
+  h1 { margin: 0 0 4px; font-size: 18px; font-weight: 600; }
+  #name { color: var(--dim); font-size: 14px; min-height: 20px; }
+  #pct { font-size: 76px; font-weight: 700; letter-spacing: -2px; margin: 18px 0 2px; font-variant-numeric: tabular-nums; }
+  #pct small { font-size: 34px; font-weight: 600; }
+  #source { color: var(--dim); font-size: 13px; min-height: 18px; }
+  .bar { position: relative; height: 34px; margin: 18px 6px 6px 0; border: 3px solid var(--dim); border-radius: 8px; padding: 3px; }
+  .bar::after { content: ""; position: absolute; right: -10px; top: 8px; width: 6px; height: 12px; background: var(--dim); border-radius: 0 3px 3px 0; }
+  #fill { height: 100%; width: 0; border-radius: 4px; background: var(--good); transition: width .6s, background .6s; }
+  .rows { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; margin: 18px 4px 6px; font-size: 14px; text-align: left; }
+  .rows span:nth-child(odd) { color: var(--dim); }
+  .rows span:nth-child(even) { text-align: right; font-variant-numeric: tabular-nums; }
+  button { margin-top: 18px; padding: 12px 26px; font: inherit; font-weight: 600; border: 0; border-radius: 12px;
+           background: #3a7bf2; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  button.secondary { background: #343842; }
+  #status { color: var(--dim); font-size: 13px; margin-top: 12px; min-height: 18px; }
+  details { margin-top: 14px; text-align: left; font-size: 12px; color: var(--dim); }
+  #log { max-height: 160px; overflow: auto; white-space: pre-wrap; font-family: ui-monospace, Consolas, monospace; margin: 6px 0 0; }
+</style>
+</head>
+<body>
+<div class="card">
+  <h1>Sphero Mini Battery</h1>
+  <div id="name">Not connected</div>
+  <div id="pct">--<small>%</small></div>
+  <div id="source"></div>
+  <div class="bar"><div id="fill"></div></div>
+  <div class="rows">
+    <span>Voltage</span><span id="volts">--</span>
+    <span>Mini's own percentage</span><span id="own">--</span>
+    <span>Estimate from voltage</span><span id="est">--</span>
+    <span>Battery state</span><span id="state">--</span>
+    <span>Last reading</span><span id="age">--</span>
+  </div>
+  <button id="btnConnect">Connect</button>
+  <button id="btnDisconnect" class="secondary" hidden>Disconnect</button>
+  <div id="status"></div>
+  <details><summary>Bluetooth log</summary><div id="log"></div></details>
+</div>
+
+<script>
+/* Sphero Mini over Web Bluetooth (Chrome or Edge, served from localhost).
+   Same protocol as the mini-app and bullet hell pages: handshake on the
+   anti-DOS characteristic, notifications on the API characteristic, wake 13/0d.
+
+   Battery commands asked every few seconds (power device 0x13):
+     13/10  battery percentage (1 byte, the Mini's own number), if the firmware has it
+     13/25  battery voltage in volts (float, 0 = calibrated + filtered), if it has it
+     13/03  battery voltage (2 bytes, hundredths of a volt), the fallback
+     13/17  battery voltage state (0 unknown, 1 ok, 2 low, 3 critical), if it has it
+   A command the Mini refuses (error reply) or never answers is dropped.
+   The percentage shown is the Mini's own one when it gives it, otherwise
+   an estimate from the voltage (averaged over the last readings) on a
+   single-cell LiPo discharge curve, to one decimal place.                 */
+
+const SVC_API    = "00010001-574f-4f20-5370-6865726f2121";
+const SVC_AUX    = "00020001-574f-4f20-5370-6865726f2121";
+const CH_API     = "00010002-574f-4f20-5370-6865726f2121";
+const CH_SUBS    = "00020003-574f-4f20-5370-6865726f2121";
+const CH_ANTIDOS = "00020005-574f-4f20-5370-6865726f2121";
+const SOP = 0x8d, EOP = 0xd8, ESC = 0xab;
+const D_POWER = 0x13;
+const POLL_MS = 3000;
+const AVERAGE_OF = 8;           // voltage readings averaged for the estimate
+
+// resting voltage -> percent, single-cell LiPo (the Mini cuts out around 3.5 V)
+const CURVE = [
+  [3.50, 0], [3.61, 5], [3.69, 10], [3.71, 15], [3.73, 20], [3.75, 25], [3.77, 30],
+  [3.79, 35], [3.80, 40], [3.82, 45], [3.84, 50], [3.85, 55], [3.87, 60], [3.91, 65],
+  [3.95, 70], [3.98, 75], [4.02, 80], [4.08, 85], [4.11, 90], [4.15, 95], [4.20, 100],
+];
+const STATES = ["unknown", "OK", "low", "critical"];
+
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+function log(line) {
+  const el = $("log");
+  el.textContent += new Date().toLocaleTimeString() + "  " + line + "\n";
+  el.scrollTop = el.scrollHeight;
+}
+
+// ---- packets ----
+let seq = 0;
+function buildPacket(did, cid, data = []) {
+  const all = [0x0a, did, cid, (seq++) & 0xff, ...data];   // wants a reply
+  let sum = 0; for (const b of all) sum += b;
+  all.push((~sum) & 0xff);
+  const out = [SOP];
+  for (const b of all) {
+    if (b === ESC) out.push(ESC, 0x23);
+    else if (b === SOP) out.push(ESC, 0x05);
+    else if (b === EOP) out.push(ESC, 0x50);
+    else out.push(b);
+  }
+  out.push(EOP);
+  return new Uint8Array(out);
+}
+
+const parser = {
+  buf: [], active: false, esc: false,
+  reset() { this.buf = []; this.active = false; this.esc = false; },
+  push(bytes) {
+    for (const b of bytes) {
+      if (b === SOP) { this.buf = []; this.active = true; this.esc = false; continue; }
+      if (!this.active) continue;
+      if (b === EOP) { this.active = false; this.finish(); continue; }
+      if (this.esc) { this.esc = false; this.buf.push(b === 0x23 ? ESC : b === 0x05 ? SOP : b === 0x50 ? EOP : b); continue; }
+      if (b === ESC) { this.esc = true; continue; }
+      this.buf.push(b);
+    }
+  },
+  finish() {
+    const p = this.buf;
+    if (p.length < 5) return;
+    let sum = 0; for (let i = 0; i < p.length - 1; i++) sum += p[i];
+    if (((~sum) & 0xff) !== p[p.length - 1]) return;
+    const flags = p[0]; let i = 1;
+    if (flags & 0x10) i++;
+    if (flags & 0x20) i++;
+    const did = p[i++], cid = p[i++]; i++;          // seq
+    let err = 0;
+    if (flags & 0x01) err = p[i++];
+    onPacket({ isReply: !!(flags & 0x01), did, cid, err, payload: p.slice(i, p.length - 1) });
+  },
+};
+
+// ---- the ball ----
+const ball = { device: null, api: null, connected: false, queue: [], writing: false };
+function send(did, cid, data = []) {
+  if (!ball.connected) return;
+  ball.queue.push(buildPacket(did, cid, data));
+  pump();
+}
+async function pump() {
+  if (ball.writing) return;
+  ball.writing = true;
+  while (ball.queue.length && ball.connected) {
+    const bytes = ball.queue.shift();
+    try {
+      if (ball.api.properties.writeWithoutResponse && ball.api.writeValueWithoutResponse) await ball.api.writeValueWithoutResponse(bytes);
+      else await ball.api.writeValueWithResponse(bytes);
+    } catch (e) { log("write failed: " + e.message); await sleep(30); }
+    await sleep(20);
+  }
+  ball.writing = false;
+}
+
+// which battery commands this Mini answers: null = not known yet, true/false
+const support = { pct: null, vfloat: null, v100: null, vstate: null };
+const unanswered = { pct: 0, vfloat: 0, v100: 0, vstate: 0 };
+const KEY = { 0x10: "pct", 0x25: "vfloat", 0x03: "v100", 0x17: "vstate" };
+let voltages = [], ownPct = null, vState = null, lastAt = 0, pollTimer = null;
+
+function ask(cid, data = []) {
+  const k = KEY[cid];
+  if (support[k] === false) return;
+  if (support[k] === null && ++unanswered[k] > 3) {
+    support[k] = false;
+    log(`13/${cid.toString(16)}: no answer, not asking again`);
+    return;
+  }
+  send(D_POWER, cid, data);
+}
+
+function poll() {
+  ask(0x10);
+  ask(0x25, [0]);
+  if (support.vfloat !== true) ask(0x03);   // the float voltage is finer; 13/03 only without it
+  ask(0x17);
+}
+
+function onPacket(p) {
+  if (!p.isReply || p.did !== D_POWER) return;
+  const k = KEY[p.cid];
+  if (!k) return;
+  if (p.err) {
+    if (support[k] !== false) log(`13/${p.cid.toString(16)}: the Mini says error ${p.err}, not asking again`);
+    support[k] = false;
+    return;
+  }
+  const pl = p.payload;
+  if (k === "pct" && pl.length >= 1) {
+    ownPct = pl[0];
+  } else if (k === "vfloat" && pl.length >= 4) {
+    const v = new DataView(new Uint8Array(pl.slice(0, 4)).buffer).getFloat32(0);
+    if (!(v > 2 && v < 5)) { log("13/25 gave " + v + " V, ignoring it"); support[k] = false; return; }
+    addVoltage(v);
+  } else if (k === "v100" && pl.length >= 2) {
+    if (support.vfloat === true) return;
+    addVoltage(((pl[0] << 8) | pl[1]) / 100);
+  } else if (k === "vstate" && pl.length >= 1) {
+    vState = pl[0];
+  } else {
+    log(`13/${p.cid.toString(16)}: unexpected reply ${pl.length} bytes`);
+    return;
+  }
+  if (support[k] !== true) { support[k] = true; log(`13/${p.cid.toString(16)}: answered (${pl.map(b => b.toString(16).padStart(2, "0")).join(" ")})`); }
+  lastAt = Date.now();
+  show();
+}
+
+function addVoltage(v) {
+  voltages.push(v);
+  if (voltages.length > AVERAGE_OF) voltages.shift();
+}
+
+function percentFromVolts(v) {
+  if (v <= CURVE[0][0]) return 0;
+  for (let i = 1; i < CURVE.length; i++) {
+    const [v1, p1] = CURVE[i], [v0, p0] = CURVE[i - 1];
+    if (v <= v1) return p0 + (p1 - p0) * (v - v0) / (v1 - v0);
+  }
+  return 100;
+}
+
+function show() {
+  const avgV = voltages.length ? voltages.reduce((a, b) => a + b, 0) / voltages.length : null;
+  const est = avgV == null ? null : percentFromVolts(avgV);
+  const shown = ownPct != null ? ownPct : est;
+  if (shown != null) {
+    const text = ownPct != null ? String(ownPct) : est.toFixed(1);
+    $("pct").innerHTML = text + "<small>%</small>";
+    $("fill").style.width = Math.max(0, Math.min(100, shown)) + "%";
+    $("fill").style.background = shown > 50 ? "var(--good)" : shown > 20 ? "var(--mid)" : "var(--low)";
+    $("source").textContent = ownPct != null ? "the Mini's own reading" : `estimated from the voltage (average of ${voltages.length})`;
+  }
+  $("volts").textContent = avgV == null ? "--" : avgV.toFixed(support.vfloat === true ? 3 : 2) + " V";
+  $("own").textContent = ownPct != null ? ownPct + "%" : support.pct === false ? "not on this Mini" : "--";
+  $("est").textContent = est == null ? "--" : est.toFixed(1) + "%";
+  $("state").textContent = vState != null ? (STATES[vState] || "code " + vState) : support.vstate === false ? "not on this Mini" : "--";
+}
+
+setInterval(() => {
+  $("age").textContent = lastAt ? Math.round((Date.now() - lastAt) / 1000) + " s ago" : "--";
+}, 1000);
+
+async function connect() {
+  if (!navigator.bluetooth) {
+    $("status").textContent = "This browser has no Web Bluetooth. Use Chrome or Edge, from http://localhost.";
+    return;
+  }
+  $("btnConnect").disabled = true;
+  $("status").textContent = "Pick your Mini (its name starts with SM-) in the popup.";
+  try {
+    const device = await navigator.bluetooth.requestDevice({
+      filters: [{ namePrefix: "SM-" }, { services: [SVC_API] }],
+      optionalServices: [SVC_API, SVC_AUX],
+    });
+    ball.device = device;
+    device.addEventListener("gattserverdisconnected", onDisconnected);
+    $("name").textContent = device.name || "Sphero Mini";
+    $("status").textContent = "Connecting...";
+    log("connecting to " + (device.name || "the Mini"));
+    const server = await device.gatt.connect();
+    const services = [await server.getPrimaryService(SVC_API)];
+    try { services.push(await server.getPrimaryService(SVC_AUX)); } catch (e) {}
+    const find = async uuid => { for (const s of services) { try { return await s.getCharacteristic(uuid); } catch (e) {} } throw new Error("missing " + uuid); };
+    ball.api = await find(CH_API);
+    const anti = await find(CH_ANTIDOS);
+
+    const hs = new TextEncoder().encode("usetheforce...band");
+    try { await anti.writeValueWithResponse(hs); }
+    catch (e) { log("handshake with response refused, trying without"); await anti.writeValueWithoutResponse(hs); }
+    log("handshake accepted");
+
+    parser.reset();
+    ball.api.addEventListener("characteristicvaluechanged", ev =>
+      parser.push(new Uint8Array(ev.target.value.buffer, ev.target.value.byteOffset, ev.target.value.byteLength)));
+    await ball.api.startNotifications();
+    try {
+      const subs = await find(CH_SUBS);
+      if (subs.properties.notify || subs.properties.indicate) await subs.startNotifications();
+    } catch (e) {}
+
+    ball.connected = true;
+    for (const k in support) { support[k] = null; unanswered[k] = 0; }
+    voltages = []; ownPct = null; vState = null;
+    send(D_POWER, 0x0d);                // wake
+    await sleep(400);
+    poll();
+    pollTimer = setInterval(poll, POLL_MS);
+    $("status").textContent = "Connected. Reading every " + POLL_MS / 1000 + " s.";
+    $("btnConnect").hidden = true;
+    $("btnDisconnect").hidden = false;
+    log("connected");
+  } catch (e) {
+    log("connect failed: " + e.message);
+    $("status").textContent = e.name === "NotFoundError" ? "No ball picked. Wake the Mini and try again." : "Couldn't connect: " + e.message;
+  } finally {
+    $("btnConnect").disabled = false;
+  }
+}
+
+function onDisconnected() {
+  ball.connected = false; ball.queue = [];
+  clearInterval(pollTimer);
+  $("btnConnect").hidden = false;
+  $("btnDisconnect").hidden = true;
+  $("status").textContent = "Disconnected.";
+  log("disconnected");
+}
+
+$("btnConnect").onclick = connect;
+$("btnDisconnect").onclick = () => { try { ball.device && ball.device.gatt.disconnect(); } catch (e) {} };
+</script>
+</body>
+</html>

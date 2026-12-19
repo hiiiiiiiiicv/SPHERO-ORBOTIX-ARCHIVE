@@ -1,0 +1,9 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-ios ]
+install-name:    '/usr/lib/libobjc.A.dylib'
+current-version: 1
+exports:
+  - targets:         [ arm64-ios ]
+    symbols:         [ '_objc_getClass', '_objc_msgSend', '_sel_registerName', '_class_getInstanceMethod', '_method_setImplementation', '_method_getImplementation', '_class_addMethod', '_objc_allocateClassPair', '_objc_registerClassPair', '_object_getClass', '_class_replaceMethod', '_objc_retain', '_objc_release', '_objc_autoreleasePoolPush', '_objc_autoreleasePoolPop', '_class_addProtocol', '_objc_getProtocol', '_object_getIvar', '_class_getInstanceVariable', '_object_setIvar', '_method_getTypeEncoding', '_class_getClassMethod', '_objc_getMetaClass', '_sel_getName' ]
+...
