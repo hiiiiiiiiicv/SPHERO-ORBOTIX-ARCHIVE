@@ -1,8 +1,8 @@
-# Serves this folder on http://localhost:8642/ so Chrome/Edge allow Web Bluetooth,
-# then opens the app. Close this window to stop it.
+# Serves this folder on http://localhost:8643/ so Chrome/Edge allow Web Bluetooth,
+# then opens the battery page. Close this window to stop it.
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$port = 8642
+$port = 8643
 $listener = New-Object System.Net.HttpListener
 $listener.Prefixes.Add("http://localhost:$port/")
 try { $listener.Start() } catch {
@@ -13,14 +13,14 @@ try { $listener.Start() } catch {
 }
 $types = @{ '.html'='text/html; charset=utf-8'; '.js'='text/javascript'; '.css'='text/css'; '.png'='image/png';
             '.jpg'='image/jpeg'; '.svg'='image/svg+xml'; '.mp3'='audio/mpeg'; '.wav'='audio/wav'; '.ogg'='audio/ogg'; '.txt'='text/plain' }
-Write-Host "App running at http://localhost:$port/  (close this window to stop it)"
+Write-Host "Battery page running at http://localhost:$port/  (close this window to stop it)"
 Start-Process "http://localhost:$port/"
 while ($listener.IsListening) {
     $ctx = $listener.GetContext()
     $res = $ctx.Response
     try {
         $path = [Uri]::UnescapeDataString($ctx.Request.Url.AbsolutePath.TrimStart('/'))
-        if ($path -eq '') { $path = 'index.html' }
+        if ($path -eq '') { $path = 'battery.html' }
         $file = [IO.Path]::GetFullPath((Join-Path $root $path))
         if ($file.StartsWith($root) -and (Test-Path $file -PathType Leaf)) {
             $bytes = [IO.File]::ReadAllBytes($file)
