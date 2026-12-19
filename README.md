@@ -12,7 +12,6 @@ no Sphero apps, game data, artwork or sounds. Bring your own copy of an app to p
 | Folder | What it is |
 |---|---|
 | [`sphero-mini-compat/`](sphero-mini-compat/) | Patch kit that lets old Sphero apps drive a Sphero Mini: Sphero 3.5.6 (Android), Sphero 3.5.5 (iOS) and Exile 1.1.2 (Android). A "virtual Sphero" translates the old Sphero 2.0 protocol for the Mini, including sensors, collisions, macros, orbBasic tricks and offline redeem codes. See its [README](sphero-mini-compat/README.md). |
-| [`browser-apps/mini-app/`](browser-apps/mini-app/) | A driving app for the Sphero Mini that runs in Chrome or Edge over Web Bluetooth: drive pad, aiming, missions, XP and tricks. |
 | [`browser-apps/mini-battery/`](browser-apps/mini-battery/) | A small page that shows a Sphero Mini's battery level over Web Bluetooth. |
 
 The browser apps need no install: open them through the included `start.cmd`
